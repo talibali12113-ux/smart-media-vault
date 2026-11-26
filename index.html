@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101827">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Smart Media Vault</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#151f31;--line:#29364c;--muted:#9eacc2;--accent:#78a9ff}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(160deg,#101b30,#080d17);font:16px system-ui;color:#eef4ff;min-height:100vh}
+main{max-width:760px;margin:auto;padding:24px 16px 48px}.brand{display:flex;align-items:center;gap:12px;margin-bottom:24px}
+.logo{width:48px;height:48px;border-radius:15px;background:#243b60;display:grid;place-items:center;font-size:25px}
+h1{font-size:23px;margin:0}p{color:var(--muted);line-height:1.5}.panel{background:#151f31;border:1px solid var(--line);border-radius:18px;padding:18px;margin:14px 0}
+h2{font-size:18px;margin:0 0 10px}.row{display:flex;gap:10px;flex-wrap:wrap}button,.filebtn{border:0;border-radius:12px;padding:12px 15px;background:#315b96;color:white;font-weight:650;font-size:14px;cursor:pointer}
+button.secondary{background:#26344a}button.danger{background:#7d3440}.filebtn input{display:none}
+input[type=password],input[type=text]{width:100%;padding:13px;border-radius:11px;border:1px solid #40516d;background:#0c1524;color:white;margin:8px 0 12px;font-size:16px}
+small,.hint{color:var(--muted)}.status{padding:10px 12px;background:#0c1524;border-radius:10px;color:#c8d8ef;margin-top:12px;white-space:pre-wrap}
+.item{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}
+.item strong{overflow-wrap:anywhere}.hidden{display:none!important}
+</style>
+</head>
+<body>
+<main>
+ <div class="brand"><div class="logo">🔐</div><div><h1>Smart Media Vault</h1><small>Private, encrypted storage on this device</small></div></div>
+ <section class="panel" id="setup">
+  <h2>Create your vault PIN</h2>
+  <p>Choose a PIN with at least 6 digits. Your PIN derives an encryption key; files are encrypted before being stored in this browser on this device.</p>
+  <input id="newpin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Create PIN (6+ digits)">
+  <input id="confirm" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Confirm PIN">
+  <button id="create">Create encrypted vault</button>
+ </section>
+ <section class="panel hidden" id="unlock">
+  <h2>Unlock your vault</h2>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN">
+  <button id="unlockBtn">Unlock</button>
+ </section>
+ <section id="app" class="hidden">
+  <section class="panel">
+   <h2>Private Vault</h2>
+   <p>Select photos or videos to encrypt and store in this vault. The browser cannot automatically scan your entire phone; you choose the files using Android's file picker.</p>
+   <div class="row">
+    <label class="filebtn">Add photos/videos<input id="files" type="file" accept="image/*,video/*" multiple></label>
+    <button class="secondary" id="lockBtn">Lock now</button>
+   </div>
+   <div id="status" class="status">Vault unlocked.</div>
+  </section>
+  <section class="panel">
+   <h2>Encrypted files</h2>
+   <div id="list"><p class="hint">No files stored yet.</p></div>
+  </section>
+  <section class="panel">
+   <h2>Important</h2>
+   <p>Keep your PIN safe. If you forget it, encrypted files cannot be recovered. Clearing this browser's site data may permanently erase the vault. This first version stores files in this browser only; it does not remove originals from Gallery.</p>
+  </section>
+ </section>
+ <p class="hint">Use only on your own device. For stronger protection, keep a separate backup of important originals before moving anything.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let key=null, db=null;
+const enc=new TextEncoder(), dec=new TextDecoder();
+function b64(b){return btoa(String.fromCharCode(...new Uint8Array(b)))}
+function unb64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
+function openDB(){return new Promise((resolve,reject)=>{let r=indexedDB.open('smv-vault',1);r.onupgradeneeded=()=>r.result.createObjectStore('files',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+function req(tx){return new Promise((resolve,reject)=>{tx.onsuccess=()=>resolve(tx.result);tx.onerror=()=>reject(tx.error)})}
+async function derive(pin,salt){let material=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+async function getMeta(){return new Promise((resolve,reject)=>{let r=indexedDB.open('smv-meta',1);r.onupgradeneeded=()=>r.result.createObjectStore('meta');r.onsuccess=()=>{let d=r.result,t=d.transaction('meta','readonly').objectStore('meta').get('salt');t.onsuccess=()=>resolve(t.result||null);t.onerror=()=>reject(t.error)};r.onerror=()=>reject(r.error)})}
+async function saveMeta(salt){return new Promise((resolve,reject)=>{let r=indexedDB.open('smv-meta',1);r.onupgradeneeded=()=>r.result.createObjectStore('meta');r.onsuccess=()=>{let t=r.result.transaction('meta','readwrite');t.objectStore('meta').put(b64(salt),'salt');t.oncomplete=resolve;t.onerror=()=>reject(t.error)};r.onerror=()=>reject(r.error)})}
+async function showFiles(){let all=await req(db.transaction('files').objectStore('files').getAll());$('list').innerHTML='';if(!all.length){$('list').innerHTML='<p class="hint">No files stored yet.</p>';return}
+ all.forEach(x=>{let div=document.createElement('div');div.className='item';let left=document.createElement('div');let name=document.createElement('strong');name.textContent=x.name;let meta=document.createElement('div');meta.innerHTML='<small>'+x.type+' · '+(x.size/1048576).toFixed(2)+' MB</small>';left.append(name,meta);let actions=document.createElement('div');actions.className='row';
+ let get=document.createElement('button');get.textContent='Export';get.className='secondary';get.onclick=()=>exportFile(x.id);
+ let del=document.createElement('button');del.textContent='Delete';del.className='danger';del.onclick=()=>deleteFile(x.id);
+ actions.append(get,del);div.append(left,actions);$('list').append(div)})}
+async function exportFile(id){try{let x=await req(db.transaction('files').objectStore('files').get(id));let plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(x.iv)},key,unb64(x.data));let blob=new Blob([plain],{type:x.type||'application/octet-stream'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=x.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}catch(e){alert('Could not decrypt this file. Check that the vault is unlocked.')}} 
+async function deleteFile(id){if(!confirm('Permanently delete this encrypted vault copy?'))return;let t=db.transaction('files','readwrite');t.objectStore('files').delete(id);await new Promise((r,j)=>{t.oncomplete=r;t.onerror=()=>j(t.error)});showFiles()}
+async function unlock(pin){let salt=await getMeta();if(!salt)return false;try{key=await derive(pin,unb64(salt));db=await openDB();$('unlock').classList.add('hidden');$('setup').classList.add('hidden');$('app').classList.remove('hidden');await showFiles();return true}catch(e){return false}}
+$('create').onclick=async()=>{let p=$('newpin').value;if(!/^\d{6,}$/.test(p)){alert('Please choose at least 6 digits.');return}if(p!==$('confirm').value){alert('PINs do not match.');return}let salt=crypto.getRandomValues(new Uint8Array(16));await saveMeta(salt);key=await derive(p,salt);db=await openDB();$('setup').classList.add('hidden');$('app').classList.remove('hidden');await showFiles()};
+$('unlockBtn').onclick=async()=>{let ok=await unlock($('pin').value);if(!ok)alert('Incorrect PIN or vault unavailable.');$('pin').value=''};
+$('files').onchange=async e=>{let files=[...e.target.files];for(let f of files){try{let iv=crypto.getRandomValues(new Uint8Array(12));let bytes=await f.arrayBuffer();let cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes);let item={id:crypto.randomUUID(),name:f.name,type:f.type,size:f.size,iv:b64(iv),data:b64(cipher)};let t=db.transaction('files','readwrite');t.objectStore('files').add(item);await new Promise((r,j)=>{t.oncomplete=r;t.onerror=()=>j(t.error)});$('status').textContent='Encrypted and saved: '+f.name}catch(err){$('status').textContent='Could not save '+f.name+': '+err.message}}e.target.value='';await showFiles()};
+$('lockBtn').onclick=()=>{key=null;db=null;$('app').classList.add('hidden');$('unlock').classList.remove('hidden');$('status').textContent='Vault locked.'};
+(async()=>{if(!('crypto'in window)||!crypto.subtle){$('status')?.replaceChildren(document.createTextNode('Secure encryption requires HTTPS. Open this app from a secure HTTPS address.'));return}let salt=await getMeta();if(salt){$('setup').classList.add('hidden');$('unlock').classList.remove('hidden')}})();
+if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+</script>
+</body></html>
